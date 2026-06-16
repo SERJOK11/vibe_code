@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api from '../services/api'
+import { useAuthStore } from '../stores/authStore'
 
 function Moderation() {
+  const { user } = useAuthStore()
   const [documents, setDocuments] = useState([])
   const [loading, setLoading] = useState(true)
   const [rejectingId, setRejectingId] = useState(null)
@@ -48,6 +50,19 @@ function Moderation() {
     }
   }
 
+  const handleDelete = async (docId, docTitle) => {
+    if (!window.confirm(`Удалить документ «${docTitle}» из библиотеки?`)) return
+    try {
+      await api.delete(`/documents/${docId}`)
+      setDocuments(documents.filter(d => d.id !== docId))
+      setToast({ text: 'Документ удалён', type: 'success' })
+    } catch (err) {
+      setToast({ text: err.response?.data?.detail || 'Ошибка', type: 'error' })
+    }
+  }
+
+  const canDelete = user?.role === 'admin' || user?.role === 'methodist'
+
   const formatSize = (bytes) => {
     if (!bytes) return '—'
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ'
@@ -83,10 +98,13 @@ function Moderation() {
                     Загрузил: {doc.owner} • {formatSize(doc.file_size)}
                   </div>
                   {doc.description && (
-                    <div style={{ fontSize: '14px', color: '#374151', marginBottom: '8px' }}>
+                    <div style={{ fontSize: '14px', color: '#374151', marginBottom: '4px' }}>
                       {doc.description}
                     </div>
                   )}
+                  <div style={{ fontSize: '14px', color: '#6B7280' }}>
+                    Предмет: {doc.ml_discipline || 'Не указан'}
+                  </div>
                 </div>
 
                 <div className="moderation-actions">
@@ -96,6 +114,11 @@ function Moderation() {
                   <button className="btn btn-danger btn-sm" onClick={() => setRejectingId(doc.id)}>
                     Отклонить
                   </button>
+                  {canDelete && (
+                    <button className="btn btn-danger btn-sm" onClick={() => handleDelete(doc.id, doc.title)}>
+                      Удалить
+                    </button>
+                  )}
                 </div>
               </div>
 

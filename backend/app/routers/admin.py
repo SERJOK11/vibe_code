@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models.user import User, Role
 from app.models.access import Group
 from app.routers.auth import get_current_user, get_password_hash
+from app.services.user_fields import validate_user_fields
 
 router = APIRouter()
 
@@ -89,13 +90,17 @@ async def create_user(
     if not role:
         raise HTTPException(status_code=400, detail="Роль не найдена")
 
+    department, group_id = validate_user_fields(
+        user_data.role_name, user_data.department, user_data.group_id
+    )
+
     new_user = User(
         username=user_data.username,
         full_name=user_data.full_name,
         password_hash=get_password_hash(user_data.password),
         role_id=role.id,
-        department=user_data.department,
-        group_id=user_data.group_id,
+        department=department,
+        group_id=group_id,
     )
     db.add(new_user)
     await db.flush()
@@ -120,7 +125,9 @@ async def update_user_role(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User).options(selectinload(User.role)).where(User.id == user_id)
+    )
     user = result.scalar_one_or_none()
 
     if not user:
@@ -133,7 +140,9 @@ async def update_user_role(
         raise HTTPException(status_code=400, detail="Роль не найдена")
 
     user.role_id = role.id
-    # clearance_level роли НЕ меняется через этот endpoint (глобальная настройка)
+    department, group_id = validate_user_fields(role.name, user.department, user.group_id)
+    user.department = department
+    user.group_id = group_id
 
     return {"message": "Роль обновлена"}
 
@@ -145,20 +154,27 @@ async def update_user(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(
+        select(User).options(selectinload(User.role)).where(User.id == user_id)
+    )
     user = result.scalar_one_or_none()
 
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
 
-    if user_data.is_active is not None:
-        user.is_active = user_data.is_active
-    if user_data.department is not None:
-        user.department = user_data.department
-    if user_data.full_name is not None:
-        user.full_name = user_data.full_name
-    if user_data.group_id is not None:
-        user.group_id = user_data.group_id
+    update_data = user_data.model_dump(exclude_unset=True)
+    if "is_active" in update_data:
+        user.is_active = update_data["is_active"]
+    if "full_name" in update_data:
+        user.full_name = update_data["full_name"]
+    if "department" in update_data:
+        user.department = update_data["department"]
+    if "group_id" in update_data:
+        user.group_id = update_data["group_id"]
+
+    department, group_id = validate_user_fields(user.role.name, user.department, user.group_id)
+    user.department = department
+    user.group_id = group_id
 
     return {"message": "Пользователь обновлён"}
 

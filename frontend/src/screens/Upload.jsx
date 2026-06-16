@@ -1,17 +1,10 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import api from '../services/api'
 
 const CONF_LEVELS = [
   { code: 'PUBLIC', label: 'Публичный' },
   { code: 'DSP', label: 'Для служебного пользования' },
   { code: 'CONF', label: 'Конфиденциально' },
-]
-
-const COPYRIGHT_STATUSES = [
-  { code: 'NO_COPY', label: 'Без ограничений' },
-  { code: 'EDUCATION_ONLY', label: 'Только для образования' },
-  { code: 'FULL', label: 'Полные права' },
-  { code: 'EXPIRED', label: 'Срок действия истёк' },
 ]
 
 const MIME_LABELS = {
@@ -29,8 +22,9 @@ function Upload() {
     discipline: '',
     year: '',
     conf_level: 'PUBLIC',
-    copyright: 'NO_COPY',
   })
+  const [tagInput, setTagInput] = useState('')
+  const [tags, setTags] = useState([])
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState('')
   const [toast, setToast] = useState(null)
@@ -48,7 +42,34 @@ function Upload() {
     if (!allowedTypes.includes(f.type)) { setToast({ text: 'Поддерживаются только PDF, DOCX, PPTX', type: 'error' }); return }
     if (f.size > 100 * 1024 * 1024) { setToast({ text: 'Файл слишком большой (макс. 100 МБ)', type: 'error' }); return }
     setFile(f)
-    if (!formData.title) setFormData({ ...formData, title: f.name.replace(/\.[^/.]+$/, '') })
+    setFormData(prev => ({
+      ...prev,
+      title: prev.title || f.name.replace(/\.[^/.]+$/, ''),
+    }))
+  }
+
+  const addTag = () => {
+    const value = tagInput.trim()
+    if (!value) return
+    if (tags.some(t => t.toLowerCase() === value.toLowerCase())) {
+      setToast({ text: 'Тег уже добавлен', type: 'error' })
+      return
+    }
+    if (tags.length >= 20) {
+      setToast({ text: 'Максимум 20 тегов', type: 'error' })
+      return
+    }
+    setTags([...tags, value])
+    setTagInput('')
+  }
+
+  const removeTag = (tag) => setTags(tags.filter(t => t !== tag))
+
+  const handleTagKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      addTag()
+    }
   }
 
   const handleSubmit = async () => {
@@ -61,15 +82,17 @@ function Upload() {
       fd.append('description', formData.description)
       fd.append('discipline', formData.discipline)
       if (formData.year) fd.append('year', formData.year)
+      if (tags.length) fd.append('tags', tags.join(', '))
       fd.append('conf_level_id', formData.conf_level)
-      fd.append('copyright_id', formData.copyright)
       fd.append('file', file)
 
       await api.post('/documents/upload', fd)
       setMessage('Документ загружен! Ожидает проверки методистом.')
       setToast({ text: 'Документ успешно загружен!', type: 'success' })
       setFile(null)
-      setFormData({ title: '', description: '', discipline: '', year: '', conf_level: 'PUBLIC', copyright: 'NO_COPY' })
+      setTags([])
+      setTagInput('')
+      setFormData({ title: '', description: '', discipline: '', year: '', conf_level: 'PUBLIC' })
     } catch (err) {
       setToast({ text: 'Ошибка загрузки: ' + (err.response?.data?.detail || err.message), type: 'error' })
     } finally {
@@ -127,7 +150,10 @@ function Upload() {
 
         <div className="form-group">
           <label>Название *</label>
-          <input type="text" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} placeholder="Введите название документа" />
+          <input type="text" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value })} placeholder="Как документ будет отображаться в каталоге" />
+          <div style={{ fontSize: '12px', color: '#6B7280', marginTop: '4px' }}>
+            Это название будет показано в каталоге и при скачивании (не имя файла на диске)
+          </div>
         </div>
 
         <div className="form-group">
@@ -137,7 +163,7 @@ function Upload() {
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
           <div className="form-group">
-            <label>Дисциплина</label>
+            <label>Предмет / дисциплина</label>
             <input type="text" value={formData.discipline} onChange={(e) => setFormData({ ...formData, discipline: e.target.value })} placeholder="Например: Информатика" />
           </div>
           <div className="form-group">
@@ -146,19 +172,39 @@ function Upload() {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-          <div className="form-group">
-            <label>Уровень конфиденциальности</label>
-            <select value={formData.conf_level} onChange={(e) => setFormData({ ...formData, conf_level: e.target.value })}>
-              {CONF_LEVELS.map(cl => <option key={cl.code} value={cl.code}>{cl.label}</option>)}
-            </select>
+        <div className="form-group">
+          <label>Теги</label>
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+            <input
+              type="text"
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={handleTagKeyDown}
+              placeholder="Введите тег и нажмите Enter"
+              style={{ flex: 1 }}
+            />
+            <button type="button" className="btn btn-secondary" onClick={addTag}>Добавить</button>
           </div>
-          <div className="form-group">
-            <label>Авторские права</label>
-            <select value={formData.copyright} onChange={(e) => setFormData({ ...formData, copyright: e.target.value })}>
-              {COPYRIGHT_STATUSES.map(cs => <option key={cs.code} value={cs.code}>{cs.label}</option>)}
-            </select>
+          {tags.length > 0 && (
+            <div className="tags">
+              {tags.map(tag => (
+                <span key={tag} className="badge badge-public" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  {tag}
+                  <button type="button" onClick={() => removeTag(tag)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 0, lineHeight: 1 }}>×</button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div style={{ fontSize: '12px', color: '#6B7280', marginTop: '4px' }}>
+            Теги помогают находить материалы в каталоге (лекция, семестр, модуль и т.д.)
           </div>
+        </div>
+
+        <div className="form-group">
+          <label>Уровень конфиденциальности</label>
+          <select value={formData.conf_level} onChange={(e) => setFormData({ ...formData, conf_level: e.target.value })}>
+            {CONF_LEVELS.map(cl => <option key={cl.code} value={cl.code}>{cl.label}</option>)}
+          </select>
         </div>
 
         <button className="btn btn-primary" style={{ width: '100%', marginTop: '16px' }} onClick={handleSubmit} disabled={uploading || !file || !formData.title}>

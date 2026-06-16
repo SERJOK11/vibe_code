@@ -8,6 +8,7 @@ from app.models.user import User
 from app.models.document import Document, DocMLMeta
 from app.models.reference import ConfidentialityLevel, CopyrightStatus
 from app.routers.auth import get_current_user
+from app.services.document_filters import apply_document_filters, apply_role_visibility
 
 router = APIRouter()
 
@@ -35,6 +36,10 @@ class SearchResponse(BaseModel):
 async def search_documents(
     q: str = Query(..., min_length=1, description="Поисковый запрос"),
     status: Optional[str] = None,
+    discipline: Optional[str] = None,
+    year: Optional[int] = None,
+    conf_level: Optional[str] = None,
+    tag: Optional[str] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -50,17 +55,18 @@ async def search_documents(
         .where(Document.fts_search.match(q, postgresql_regconfig='russian'))
     )
 
-    if status:
+    if status and status != "draft":
         query = query.where(Document.status == status)
 
-    # Админ/методист видят все, остальные — по уровню доступа
-    role = current_user.role.name
-    if role not in ["admin", "methodist"]:
-        query = query.where(Document.conf_level_id.in_(
-            select(ConfidentialityLevel.id).where(
-                ConfidentialityLevel.min_clearance <= current_user.role.clearance_level
-            )
-        ))
+    base = select(Document.id).where(Document.fts_search.match(q, postgresql_regconfig='russian'))
+    base = await apply_role_visibility(base, current_user, db, status)
+    if base is None:
+        return []
+    base = apply_document_filters(base, discipline, year, conf_level, tag)
+    visible_ids = (await db.execute(base)).scalars().all()
+    if not visible_ids:
+        return []
+    query = query.where(Document.id.in_(visible_ids))
 
     query = query.order_by(func.ts_rank(Document.fts_search, func.plainto_tsquery('russian', q)).desc())
     query = query.offset((page - 1) * page_size).limit(page_size)
@@ -71,7 +77,6 @@ async def search_documents(
     if not rows:
         return []
 
-    doc_ids = [doc.id for doc, ml, rank in rows]
     owner_ids = list({doc.owner_id for doc, ml, rank in rows})
     level_ids = list({doc.conf_level_id for doc, ml, rank in rows})
     copyright_ids = list({doc.copyright_id for doc, ml, rank in rows})
@@ -120,14 +125,26 @@ async def suggest_search(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Фильтруем по уровню доступа
+    role = current_user.role.name
     query = (
         select(Document.title)
         .join(ConfidentialityLevel, Document.conf_level_id == ConfidentialityLevel.id)
         .where(Document.title.ilike(f'%{q}%'))
-        .where(ConfidentialityLevel.min_clearance <= current_user.role.clearance_level)
-        .limit(10)
+        .where(Document.status == "published")
     )
+
+    if role == "student":
+        from app.services.access_control import get_granted_doc_ids
+        granted_doc_ids = await get_granted_doc_ids(current_user.id, db)
+        if not granted_doc_ids:
+            return {"suggestions": []}
+        query = query.where(Document.id.in_(granted_doc_ids))
+    elif role == "teacher":
+        query = query.where(ConfidentialityLevel.min_clearance <= current_user.role.clearance_level)
+    elif role not in ("admin", "methodist"):
+        return {"suggestions": []}
+
+    query = query.limit(10)
 
     result = await db.execute(query)
     titles = [row[0] for row in result.all()]

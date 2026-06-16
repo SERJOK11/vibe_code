@@ -1,13 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel
 import uuid
 from typing import Optional, List
 from app.database import get_db
 from app.models.user import User
-from app.models.access import Group
+from app.models.access import Group, DocumentAccess
 from app.routers.auth import get_current_user
 
 router = APIRouter()
@@ -33,6 +33,10 @@ class GroupDetail(GroupResponse):
 
 class AddStudentRequest(BaseModel):
     user_id: str
+
+
+class AddStudentsRequest(BaseModel):
+    user_ids: List[str]
 
 
 @router.get("/", response_model=List[GroupResponse])
@@ -249,6 +253,69 @@ async def add_student_to_group(
 
     user.group_id = group.id
     return {"message": "Студент добавлен в группу"}
+
+
+@router.post("/{group_id}/add-students")
+async def add_students_to_group(
+    group_id: str,
+    data: AddStudentsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role.name not in ["admin", "methodist", "teacher"]:
+        raise HTTPException(status_code=403, detail="Нет прав")
+
+    if not data.user_ids:
+        raise HTTPException(status_code=400, detail="Выберите хотя бы одного студента")
+
+    result = await db.execute(select(Group).where(Group.id == group_id))
+    group = result.scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    if current_user.role.name == "teacher" and group.teacher_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Нет прав на эту группу")
+
+    added = 0
+    for user_id in data.user_ids:
+        result = await db.execute(
+            select(User).options(selectinload(User.role)).where(User.id == user_id)
+        )
+        user = result.scalar_one_or_none()
+        if not user or user.role.name != "student":
+            continue
+        user.group_id = group.id
+        added += 1
+
+    if added == 0:
+        raise HTTPException(status_code=400, detail="Не удалось добавить студентов")
+
+    return {"message": f"Добавлено студентов: {added}"}
+
+
+@router.delete("/{group_id}")
+async def delete_group(
+    group_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role.name not in ("admin", "methodist"):
+        raise HTTPException(status_code=403, detail="Нет прав на расформирование группы")
+
+    result = await db.execute(
+        select(Group).options(selectinload(Group.students)).where(Group.id == group_id)
+    )
+    group = result.scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    for student in group.students:
+        student.group_id = None
+
+    await db.execute(delete(DocumentAccess).where(DocumentAccess.group_id == group.id))
+    await db.delete(group)
+
+    return {"message": "Группа расформирована"}
 
 
 @router.delete("/{group_id}/remove-student/{user_id}")

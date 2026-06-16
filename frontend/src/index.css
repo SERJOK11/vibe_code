@@ -614,6 +614,46 @@ h3 {
   justify-content: center;
   color: var(--text-muted);
   font-size: var(--font-sm);
+  text-align: center;
+  padding: 24px;
+}
+
+.pptx-preview,
+.pptx-reading {
+  background: var(--bg-secondary);
+}
+
+.pptx-reading {
+  height: calc(100vh - 56px);
+}
+
+.reading-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #fff;
+  z-index: 1000;
+}
+
+.reading-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.reading-frame {
+  width: 100%;
+  height: calc(100vh - 56px);
+  border: none;
+}
+
+.docx-preview .docx-wrapper {
+  background: var(--white);
+  padding: 20px;
 }
 
 /* Tags */

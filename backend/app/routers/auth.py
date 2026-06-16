@@ -31,7 +31,9 @@ class UserCreate(BaseModel):
     username: str
     password: str
     full_name: Optional[str] = None
+    role_name: str = "student"
     department: Optional[str] = None
+    group_id: Optional[str] = None
 
 
 class UserResponse(BaseModel):
@@ -116,21 +118,31 @@ async def login(
     )
 
 
+from app.services.user_fields import validate_user_fields
+
+
 @router.post("/register", response_model=UserResponse)
 async def register(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.username == user_data.username))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Пользователь уже существует")
-    
-    result = await db.execute(select(Role).where(Role.name == "student"))
-    role = result.scalar_one()
-    
+
+    result = await db.execute(select(Role).where(Role.name == user_data.role_name))
+    role = result.scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=400, detail="Роль не найдена")
+
+    department, group_id = validate_user_fields(
+        user_data.role_name, user_data.department, user_data.group_id
+    )
+
     new_user = User(
         username=user_data.username,
         full_name=user_data.full_name,
         password_hash=get_password_hash(user_data.password),
         role_id=role.id,
-        department=user_data.department,
+        department=department,
+        group_id=group_id,
     )
     db.add(new_user)
     await db.flush()

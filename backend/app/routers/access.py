@@ -5,51 +5,75 @@ from sqlalchemy.orm import selectinload
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
+import uuid
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, Role
 from app.models.document import Document
 from app.models.access import AccessRequest, DocumentAccess, Group
 from app.routers.auth import get_current_user
+from app.services.access_control import (
+    has_granted_access,
+    teacher_can_manage_access,
+    can_view_content,
+)
 
 router = APIRouter()
 
+STAFF_ROLES = {"teacher", "methodist", "admin", "auditor"}
 
-async def _check_teacher_has_access(user: User, doc_id: str, db: AsyncSession) -> bool:
-    """Проверяет, имеет ли преподаватель доступ к документу."""
-    if user.role.name in ["admin", "methodist"]:
-        return True
 
+async def _grant_access_if_missing(
+    db: AsyncSession,
+    doc_id,
+    user_id,
+    granted_by,
+    group_id=None,
+):
     result = await db.execute(
-        select(Document).options(selectinload(Document.conf_level)).where(Document.id == doc_id)
-    )
-    doc = result.scalar_one_or_none()
-    if not doc:
-        return False
-
-    is_restricted = doc.conf_level.min_clearance >= user.role.clearance_level
-
-    # Проверяем individual access
-    access_result = await db.execute(
-        select(DocumentAccess).where(
+        select(DocumentAccess.id).where(
             DocumentAccess.doc_id == doc_id,
-            DocumentAccess.user_id == user.id,
+            DocumentAccess.user_id == user_id,
         )
     )
-    if access_result.scalar_one_or_none() is not None:
+    if result.scalar_one_or_none() is None:
+        db.add(DocumentAccess(
+            doc_id=doc_id,
+            user_id=user_id,
+            group_id=group_id,
+            granted_by=granted_by,
+        ))
+
+
+async def _can_view_access_request(current_user: User, requester: User, db: AsyncSession) -> bool:
+    role = current_user.role.name
+    if role == "admin":
         return True
+    if role == "methodist":
+        await db.refresh(requester, ["role"])
+        return requester.role.name == "student" and requester.group_id is None
+    if role == "teacher":
+        if not requester.group_id:
+            return False
+        result = await db.execute(select(Group).where(Group.id == requester.group_id))
+        group = result.scalar_one_or_none()
+        return group is not None and group.teacher_id == current_user.id
+    return False
 
-    # Проверяем group access
-    if user.group_id:
-        group_result = await db.execute(
-            select(DocumentAccess).where(
-                DocumentAccess.doc_id == doc_id,
-                DocumentAccess.group_id == user.group_id,
-            )
-        )
-        if group_result.scalar_one_or_none() is not None:
-            return True
 
-    return not is_restricted
+def _filter_access_requests(requests, current_user: User, teacher_group_ids: set):
+    role = current_user.role.name
+    if role == "admin":
+        return requests
+    filtered = []
+    for req in requests:
+        requester = req.user
+        if role == "methodist":
+            if requester.role.name == "student" and requester.group_id is None:
+                filtered.append(req)
+        elif role == "teacher":
+            if requester.group_id in teacher_group_ids:
+                filtered.append(req)
+    return filtered
 
 
 class AccessRequestCreate(BaseModel):
@@ -105,7 +129,7 @@ async def request_access(
 
 @router.get("/requests", response_model=List[AccessRequestResponse])
 async def list_access_requests(
-    status: Optional[str] = None,
+    status: Optional[str] = "pending",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -114,13 +138,27 @@ async def list_access_requests(
 
     query = (
         select(AccessRequest)
-        .options(selectinload(AccessRequest.user), selectinload(AccessRequest.document))
+        .join(User, AccessRequest.user_id == User.id)
+        .join(Role, User.role_id == Role.id)
+        .options(
+            selectinload(AccessRequest.user).selectinload(User.role),
+            selectinload(AccessRequest.document),
+        )
     )
     if status:
         query = query.where(AccessRequest.status == status)
 
     result = await db.execute(query)
-    requests = result.scalars().all()
+    requests = result.scalars().unique().all()
+
+    teacher_group_ids: set = set()
+    if current_user.role.name == "teacher":
+        groups_result = await db.execute(
+            select(Group.id).where(Group.teacher_id == current_user.id)
+        )
+        teacher_group_ids = {row[0] for row in groups_result.all()}
+
+    requests = _filter_access_requests(requests, current_user, teacher_group_ids)
 
     return [
         AccessRequestResponse(
@@ -151,8 +189,25 @@ async def approve_access_request(
     if not req:
         raise HTTPException(status_code=404, detail="Запрос не найден")
 
-    # Проверяем, имеет ли одобряющий доступ к документу
-    if not await _check_teacher_has_access(current_user, str(req.doc_id), db):
+    requester_result = await db.execute(
+        select(User).options(selectinload(User.role)).where(User.id == req.user_id)
+    )
+    requester = requester_result.scalar_one()
+
+    if not await _can_view_access_request(current_user, requester, db):
+        raise HTTPException(status_code=403, detail="Нет прав на обработку этого запроса")
+
+    if req.user_id == current_user.id and current_user.role.name != "admin":
+        raise HTTPException(status_code=403, detail="Нельзя одобрять собственный запрос доступа")
+
+    result = await db.execute(
+        select(Document).options(selectinload(Document.conf_level)).where(Document.id == req.doc_id)
+    )
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+
+    if not await teacher_can_manage_access(current_user, doc, db):
         raise HTTPException(status_code=403, detail="У вас нет доступа к этому документу")
 
     req.status = "approved"
@@ -185,6 +240,14 @@ async def reject_access_request(
     if not req:
         raise HTTPException(status_code=404, detail="Запрос не найден")
 
+    requester_result = await db.execute(
+        select(User).options(selectinload(User.role)).where(User.id == req.user_id)
+    )
+    requester = requester_result.scalar_one()
+
+    if not await _can_view_access_request(current_user, requester, db):
+        raise HTTPException(status_code=403, detail="Нет прав на обработку этого запроса")
+
     req.status = "rejected"
     req.resolved_at = datetime.utcnow()
 
@@ -204,13 +267,16 @@ async def grant_access(
         raise HTTPException(status_code=400, detail="Укажите user_id или group_id")
 
     # Проверяем документ
-    result = await db.execute(select(Document).where(Document.id == data.doc_id))
+    result = await db.execute(
+        select(Document)
+        .options(selectinload(Document.conf_level))
+        .where(Document.id == data.doc_id)
+    )
     doc = result.scalar_one_or_none()
     if not doc:
         raise HTTPException(status_code=404, detail="Документ не найден")
 
-    # Проверяем, имеет ли преподаватель доступ к документу
-    if not await _check_teacher_has_access(current_user, data.doc_id, db):
+    if not await teacher_can_manage_access(current_user, doc, db):
         raise HTTPException(status_code=403, detail="У вас нет доступа к этому документу")
 
     if data.user_id:
@@ -221,17 +287,23 @@ async def grant_access(
         )
         db.add(access)
     elif data.group_id:
-        # Выдаём доступ всем студентам группы
-        result = await db.execute(select(User).where(User.group_id == data.group_id))
-        students = result.scalars().all()
+        group_uuid = uuid.UUID(data.group_id)
+        group_result = await db.execute(select(Group).where(Group.id == group_uuid))
+        group = group_result.scalar_one_or_none()
+        if not group:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+
+        students_result = await db.execute(select(User).where(User.group_id == group_uuid))
+        students = students_result.scalars().all()
         for student in students:
-            access = DocumentAccess(
-                doc_id=data.doc_id,
-                user_id=student.id,
-                group_id=data.group_id,
-                granted_by=current_user.id,
+            await _grant_access_if_missing(
+                db, data.doc_id, student.id, current_user.id, group_uuid
             )
-            db.add(access)
+
+        if current_user.role.name in ("admin", "methodist"):
+            await _grant_access_if_missing(
+                db, data.doc_id, group.teacher_id, current_user.id
+            )
 
     return {"message": "Доступ выдан"}
 
@@ -242,25 +314,14 @@ async def check_access(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    # Проверяем individual access
     result = await db.execute(
-        select(DocumentAccess).where(
-            DocumentAccess.doc_id == doc_id,
-            DocumentAccess.user_id == current_user.id,
-        )
+        select(Document)
+        .options(selectinload(Document.conf_level))
+        .where(Document.id == doc_id)
     )
-    if result.scalar_one_or_none() is not None:
-        return {"has_access": True}
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Документ не найден")
 
-    # Проверяем group access
-    if current_user.group_id:
-        result = await db.execute(
-            select(DocumentAccess).where(
-                DocumentAccess.doc_id == doc_id,
-                DocumentAccess.group_id == current_user.group_id,
-            )
-        )
-        if result.scalar_one_or_none() is not None:
-            return {"has_access": True}
-
-    return {"has_access": False}
+    granted = await has_granted_access(current_user, doc.id, db)
+    return {"has_access": can_view_content(current_user, doc, granted)}

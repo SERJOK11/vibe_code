@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react'
 import api from '../services/api'
 
+const STAFF_ROLES = new Set(['teacher', 'methodist', 'admin', 'auditor'])
+
 function Admin() {
   const [activeTab, setActiveTab] = useState('users')
   const [users, setUsers] = useState([])
@@ -11,9 +13,13 @@ function Admin() {
   const [toast, setToast] = useState(null)
 
   const [editingUser, setEditingUser] = useState(null)
-  const [editForm, setEditForm] = useState({ role: '', clearance_level: 0, department: '', full_name: '', is_active: true })
+  const [editForm, setEditForm] = useState({
+    role: '', clearance_level: 0, department: '', group_id: '', full_name: '', is_active: true,
+  })
 
-  const [newUser, setNewUser] = useState({ username: '', password: '', full_name: '', role_name: 'student', department: '', group_id: '' })
+  const [newUser, setNewUser] = useState({
+    username: '', password: '', full_name: '', role_name: 'student', department: '', group_id: '',
+  })
 
   useEffect(() => { loadData() }, [])
 
@@ -42,13 +48,32 @@ function Admin() {
     }
   }
 
+  const handleRoleChange = (roleName, formSetter, form) => {
+    if (roleName === 'student') {
+      formSetter({ ...form, role_name: roleName, department: '' })
+    } else {
+      formSetter({ ...form, role_name: roleName, group_id: '' })
+    }
+  }
+
   const handleCreateUser = async () => {
-    if (!newUser.username || !newUser.password) { setToast({ text: 'Заполните логин и пароль', type: 'error' }); return }
+    if (!newUser.username || !newUser.password) {
+      setToast({ text: 'Заполните логин и пароль', type: 'error' })
+      return
+    }
     try {
-      await api.post('/admin/users', {
-        ...newUser,
-        group_id: newUser.group_id || undefined,
-      })
+      const payload = {
+        username: newUser.username,
+        password: newUser.password,
+        full_name: newUser.full_name || undefined,
+        role_name: newUser.role_name,
+      }
+      if (newUser.role_name === 'student') {
+        if (newUser.group_id) payload.group_id = newUser.group_id
+      } else if (newUser.department) {
+        payload.department = newUser.department
+      }
+      await api.post('/admin/users', payload)
       setNewUser({ username: '', password: '', full_name: '', role_name: 'student', department: '', group_id: '' })
       loadData()
       setToast({ text: 'Пользователь создан', type: 'success' })
@@ -63,6 +88,7 @@ function Admin() {
       role: user.role,
       clearance_level: user.clearance_level,
       department: user.department || '',
+      group_id: groups.find(g => g.name === user.group_name)?.id || '',
       full_name: user.full_name || '',
       is_active: user.is_active,
     })
@@ -70,17 +96,27 @@ function Admin() {
 
   const handleSaveUser = async () => {
     try {
-      await api.put(`/admin/users/${editingUser.id}/role`, { role_name: editForm.role, clearance_level: editForm.clearance_level })
-      await api.put(`/admin/users/${editingUser.id}`, {
-        department: editForm.department,
+      await api.put(`/admin/users/${editingUser.id}/role`, {
+        role_name: editForm.role,
+        clearance_level: editForm.clearance_level,
+      })
+      const updatePayload = {
         full_name: editForm.full_name,
         is_active: editForm.is_active,
-      })
+      }
+      if (editForm.role === 'student') {
+        updatePayload.group_id = editForm.group_id || null
+        updatePayload.department = null
+      } else {
+        updatePayload.department = editForm.department || null
+        updatePayload.group_id = null
+      }
+      await api.put(`/admin/users/${editingUser.id}`, updatePayload)
       setEditingUser(null)
       loadData()
       setToast({ text: 'Пользователь обновлён', type: 'success' })
     } catch (err) {
-      setToast({ text: 'Ошибка обновления', type: 'error' })
+      setToast({ text: err.response?.data?.detail || 'Ошибка обновления', type: 'error' })
     }
   }
 
@@ -104,7 +140,13 @@ function Admin() {
     create_group: 'Создание группы', create: 'Создание', update: 'Обновление',
   }
 
-  const roleLabels = { student: 'Слушатель', teacher: 'Преподаватель', methodist: 'Методист', admin: 'Администратор', auditor: 'Аудитор' }
+  const roleLabels = {
+    student: 'Слушатель', teacher: 'Преподаватель', methodist: 'Методист',
+    admin: 'Администратор', auditor: 'Аудитор',
+  }
+
+  const isStudentRole = (role) => role === 'student'
+  const isStaffRole = (role) => STAFF_ROLES.has(role)
 
   if (loading) return <div className="loading">Загрузка...</div>
 
@@ -115,7 +157,7 @@ function Admin() {
       {toast && <div className={`toast toast-${toast.type}`} onClick={() => setToast(null)}>{toast.text}</div>}
 
       <div style={{ display: 'flex', gap: '8px', marginBottom: '24px' }}>
-        {[['users', 'Пользователи'], ['audit', 'Журнал аудита'], ['refs', 'Справочники']].map(([key, label]) => (
+        {[['users', 'Пользователи'], ['audit', 'Журнал аудита']].map(([key, label]) => (
           <button key={key} className={`btn ${activeTab === key ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setActiveTab(key)}>{label}</button>
         ))}
       </div>
@@ -139,21 +181,28 @@ function Admin() {
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label>Роль</label>
-                <select value={newUser.role_name} onChange={(e) => setNewUser({ ...newUser, role_name: e.target.value })}>
+                <select
+                  value={newUser.role_name}
+                  onChange={(e) => handleRoleChange(e.target.value, setNewUser, newUser)}
+                >
                   {roles.map(r => <option key={r.name} value={r.name}>{roleLabels[r.name] || r.name}</option>)}
                 </select>
               </div>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label>Подразделение</label>
-                <input type="text" value={newUser.department} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} />
-              </div>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label>Группа</label>
-                <select value={newUser.group_id} onChange={(e) => setNewUser({ ...newUser, group_id: e.target.value })}>
-                  <option value="">Без группы</option>
-                  {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
-                </select>
-              </div>
+              {isStudentRole(newUser.role_name) && (
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Группа</label>
+                  <select value={newUser.group_id} onChange={(e) => setNewUser({ ...newUser, group_id: e.target.value })}>
+                    <option value="">Без группы</option>
+                    {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  </select>
+                </div>
+              )}
+              {isStaffRole(newUser.role_name) && (
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label>Подразделение</label>
+                  <input type="text" value={newUser.department} onChange={(e) => setNewUser({ ...newUser, department: e.target.value })} />
+                </div>
+              )}
               <button className="btn btn-primary" onClick={handleCreateUser}>Создать</button>
             </div>
           </div>
@@ -207,29 +256,6 @@ function Admin() {
         </div>
       )}
 
-      {activeTab === 'refs' && (
-        <div className="grid grid-2">
-          <div className="card">
-            <h2 style={{ marginBottom: '16px' }}>Роли</h2>
-            <table className="table">
-              <thead><tr><th>Название</th><th>Описание</th><th>Уровень допуска</th></tr></thead>
-              <tbody>{roles.map(r => <tr key={r.name}><td>{r.name}</td><td>{roleLabels[r.name] || r.name}</td><td>{r.clearance_level}</td></tr>)}</tbody>
-            </table>
-          </div>
-          <div className="card">
-            <h2 style={{ marginBottom: '16px' }}>Уровни конфиденциальности</h2>
-            <table className="table">
-              <thead><tr><th>Код</th><th>Название</th><th>Мин. допуск</th></tr></thead>
-              <tbody>
-                <tr><td>PUBLIC</td><td>Публичный</td><td>0</td></tr>
-                <tr><td>DSP</td><td>Для служебного пользования</td><td>1</td></tr>
-                <tr><td>CONF</td><td>Конфиденциально</td><td>2</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
       {editingUser && (
         <div className="modal-overlay" onClick={() => setEditingUser(null)}>
           <div className="card modal-content" onClick={(e) => e.stopPropagation()}>
@@ -240,7 +266,17 @@ function Admin() {
             </div>
             <div className="form-group">
               <label>Роль</label>
-              <select value={editForm.role} onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}>
+              <select
+                value={editForm.role}
+                onChange={(e) => {
+                  const role = e.target.value
+                  if (role === 'student') {
+                    setEditForm({ ...editForm, role, department: '' })
+                  } else {
+                    setEditForm({ ...editForm, role, group_id: '' })
+                  }
+                }}
+              >
                 {roles.map(r => <option key={r.name} value={r.name}>{roleLabels[r.name] || r.name}</option>)}
               </select>
             </div>
@@ -248,10 +284,21 @@ function Admin() {
               <label>Уровень допуска</label>
               <input type="number" min="0" max="4" value={editForm.clearance_level} onChange={(e) => setEditForm({ ...editForm, clearance_level: parseInt(e.target.value) || 0 })} />
             </div>
-            <div className="form-group">
-              <label>Подразделение</label>
-              <input type="text" value={editForm.department} onChange={(e) => setEditForm({ ...editForm, department: e.target.value })} />
-            </div>
+            {isStudentRole(editForm.role) && (
+              <div className="form-group">
+                <label>Группа</label>
+                <select value={editForm.group_id} onChange={(e) => setEditForm({ ...editForm, group_id: e.target.value })}>
+                  <option value="">Без группы</option>
+                  {groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                </select>
+              </div>
+            )}
+            {isStaffRole(editForm.role) && (
+              <div className="form-group">
+                <label>Подразделение</label>
+                <input type="text" value={editForm.department} onChange={(e) => setEditForm({ ...editForm, department: e.target.value })} />
+              </div>
+            )}
             <div className="form-group">
               <label><input type="checkbox" checked={editForm.is_active} onChange={(e) => setEditForm({ ...editForm, is_active: e.target.checked })} style={{ marginRight: '8px' }} /> Активен</label>
             </div>

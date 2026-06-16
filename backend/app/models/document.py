@@ -31,10 +31,19 @@ class Document(Base):
     owner = relationship("User", back_populates="documents")
     conf_level = relationship("ConfidentialityLevel")
     copyright = relationship("CopyrightStatus")
-    ml_meta = relationship("DocMLMeta", back_populates="document", uselist=False)
+    ml_meta = relationship(
+        "DocMLMeta", back_populates="document", uselist=False,
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
     categories = relationship("Category", secondary="doc_category")
-    access_requests = relationship("AccessRequest", back_populates="document")
-    access_grants = relationship("DocumentAccess", back_populates="document")
+    access_requests = relationship(
+        "AccessRequest", back_populates="document",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
+    access_grants = relationship(
+        "DocumentAccess", back_populates="document",
+        cascade="all, delete-orphan", passive_deletes=True,
+    )
 
 
 class DocMLMeta(Base):
