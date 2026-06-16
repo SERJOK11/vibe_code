@@ -1,0 +1,61 @@
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: dpo_library_db
+    environment:
+      POSTGRES_DB: dpo_library
+      POSTGRES_USER: dpo_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-dpo_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dpo_user -d dpo_library"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dpo_network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: dpo_library_api
+    environment:
+      DATABASE_URL: postgresql+asyncpg://dpo_user:${DB_PASSWORD:-dpo_password}@db:5432/dpo_library
+      SECRET_KEY: ${SECRET_KEY:-your-secret-key-change-in-production}
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+    volumes:
+      - upload_data:/app/data
+      - ml_models:/app/ml_models
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - dpo_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: dpo_library_web
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - dpo_network
+
+volumes:
+  postgres_data:
+  upload_data:
+  ml_models:
+
+networks:
+  dpo_network:
+    driver: bridge
